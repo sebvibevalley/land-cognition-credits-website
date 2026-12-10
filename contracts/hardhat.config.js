@@ -1,0 +1,47 @@
+// Hardhat configuration for the contracts/ package only.
+// This file does not affect the parent Next.js application build.
+require("dotenv").config();
+
+const networks = {
+  hardhat: {
+    chainId: 31337,
+  },
+};
+
+if (process.env.SEPOLIA_RPC_URL) {
+  networks.sepolia = {
+    url: process.env.SEPOLIA_RPC_URL,
+    chainId: 11155111,
+    accounts: process.env.DEPLOYER_PRIVATE_KEY ? [process.env.DEPLOYER_PRIVATE_KEY] : [],
+  };
+}
+
+if (process.env.BASE_RPC_URL) {
+  networks.base = {
+    url: process.env.BASE_RPC_URL,
+    chainId: 8453,
+    accounts: process.env.DEPLOYER_PRIVATE_KEY ? [process.env.DEPLOYER_PRIVATE_KEY] : [],
+  };
+}
+
+module.exports = {
+  solidity: {
+    version: "0.8.20",
+    settings: {
+      optimizer: {
+        enabled: true,
+        runs: 200,
+      },
+      // Paris bytecode runs on every later EVM version, including Base.
+      evmVersion: "paris",
+    },
+  },
+  networks,
+  paths: {
+    // The Solidity source lives at the root of this package, so the sources root is the package root.
+    sources: "./",
+    tests: "./test",
+    artifacts: "./artifacts",
+    cache: "./cache",
+  },
+};
