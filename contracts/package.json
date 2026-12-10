@@ -1,0 +1,19 @@
+{
+  "name": "land-cognition-credit-distributor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hardhat project for the (unaudited) CognitionCreditDistributor merkle credit claim contract on Base.",
+  "license": "MIT",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "merkle": "node scripts/generate-merkle.mjs",
+    "deploy:sepolia": "node scripts/deploy.mjs --network sepolia",
+    "deploy:base": "node scripts/deploy.mjs --network base"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^2.0.0",
+    "dotenv": "^16.4.5",
+    "hardhat": "^2.22.10"
+  }
+}
