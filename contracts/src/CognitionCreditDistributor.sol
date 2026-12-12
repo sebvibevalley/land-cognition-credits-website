@@ -209,7 +209,7 @@ contract CognitionCreditDistributor {
     /// @param account Address that would claim.
     /// @param amount Amount that would be claimed, in token base units.
     /// @param proof Merkle proof of the leaf, sibling hashes bottom-up.
-    /// @return true when the claim would currently succeed, false otherwise.
+    /// @return True when the claim would currently succeed, false otherwise.
     function verify(uint256 epochId, uint256 index, address account, uint256 amount, bytes32[] calldata proof) external view returns (bool) {
         Epoch storage epoch = epochData[epochId];
         if (epoch.merkleRoot == bytes32(0)) return false;
@@ -224,7 +224,10 @@ contract CognitionCreditDistributor {
 
     /// @notice Read the full state of an epoch.
     /// @param epochId Epoch to read.
-    /// @return merkleRoot, claimOpenAt, claimCloseAt, totalClaimed.
+    /// @return merkleRoot Merkle root frozen for the epoch.
+    /// @return claimOpenAt Unix seconds at which claims open.
+    /// @return claimCloseAt Unix seconds at which claims close.
+    /// @return totalClaimed Credits claimed so far in the epoch, in token base units.
     function epochInfo(uint256 epochId) external view returns (bytes32 merkleRoot, uint64 claimOpenAt, uint64 claimCloseAt, uint256 totalClaimed) {
         Epoch storage epoch = epochData[epochId];
         return (epoch.merkleRoot, epoch.claimOpenAt, epoch.claimCloseAt, epoch.totalClaimed);
