@@ -48,8 +48,9 @@ module.exports = {
   },
   networks,
   paths: {
-    // The Solidity source lives at the root of this package, so the sources root is the package root.
-    sources: "./",
+    // Solidity sources only. Pointing this at the package root made hardhat treat
+    // node_modules as local sources and abort with HH1006.
+    sources: "./src",
     tests: "./test",
     artifacts: "./artifacts",
     cache: "./cache",
