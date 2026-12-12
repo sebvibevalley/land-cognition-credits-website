@@ -136,7 +136,7 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
       const openAt = now();
       await distributor.setEpoch(1, root, openAt, openAt + DAY);
       await distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0));
-      await expect(distributor.setEpoch(1, ethers.keccak256(0x1234), openAt, openAt + DAY)).to.be.revertedWith(
+      await expect(distributor.setEpoch(1, ethers.keccak256("0x1234"), openAt, openAt + DAY)).to.be.revertedWith(
         "root frozen after claims",
       );
     });
@@ -170,7 +170,7 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
     });
 
     it("rejects an invalid proof", async function () {
-      await expect(distributor.connect(alice).claim(1, 0, amounts[0], [ethers.keccak256(0xdeadbeef)])).to.be.revertedWith(
+      await expect(distributor.connect(alice).claim(1, 0, amounts[0], [ethers.keccak256("0xdeadbeef")])).to.be.revertedWith(
         "invalid proof",
       );
     });
