@@ -5,23 +5,35 @@ const DAY = 24 * 60 * 60;
 const REASON = "CognitionCreditDistributor: ";
 
 // Fixture clocks must come from the chain, not from Date.now(). hardhat's evm_increaseTime
-// is cumulative for the whole test file, so a test that jumps two days forward leaves every
-// later test in a chain that is two days ahead of wall clock: a window built from Date.now()
-// then looks already closed and setEpoch reverts. Run 48949028416 failed exactly that way.
+// is cumulative for the whole test file, so a test that jumps days forward leaves every
+// later test in a chain that is days ahead of wall clock, and a window built from Date.now()
+// then looks already closed. Run 48949028416 failed exactly that way.
 async function chainNow() {
   const block = await ethers.provider.getBlock("latest");
-  return block.timestamp;
+  return Number(block.timestamp);
 }
 
-// Guards added after compile+test went green on 69b4301. Each one covers a hole that the
-// original suite could not see, because the original suite only ever used one epoch and one
-// window at a time.
+async function advance(seconds) {
+  await ethers.provider.send("evm_increaseTime", [seconds]);
+  await ethers.provider.send("evm_mine", []);
+}
+
+// Guards that exist because of the static audit. Each one covers a hole the original suite
+// could not see, because it only ever used one epoch and one window at a time.
+//
+// The recovery guard is enforced by time rather than by an admin-maintained counter:
+// maxClaimCloseAt keeps the latest close time ever configured and only ever grows, so
+// nothing can be recovered until every window ever declared has expired. That needs no
+// closeEpoch calls and cannot drift out of sync with the epoch table.
 describe("CognitionCreditDistributor scaffold guards", function () {
   let owner, alice, bob;
   let token, distributor;
+  let T, alloc;
 
   beforeEach(async function () {
     [owner, alice, bob] = await ethers.getSigners();
+    T = await chainNow();
+    alloc = ethers.parseUnits("5000", 18);
 
     const Mock = await ethers.getContractFactory("MockERC20");
     token = await Mock.deploy();
@@ -45,65 +57,74 @@ describe("CognitionCreditDistributor scaffold guards", function () {
 
   describe("setEpoch immutability", function () {
     it("configures an epoch exactly once, even before any claim", async function () {
-      const openAt = await chainNow();
-      const closeAt = openAt + DAY;
-      await distributor.setEpoch(1, ethers.keccak256("0x01"), openAt, closeAt);
-      await expect(distributor.setEpoch(1, ethers.keccak256("0x02"), openAt, closeAt)).to.be.revertedWith(
-        REASON + "epoch already configured",
+      const rootA = ethers.keccak256("0x01");
+      await distributor.setEpoch(1, rootA, T, T + DAY, alloc);
+
+      await expect(distributor.setEpoch(1, ethers.keccak256("0x02"), T, T + DAY, alloc)).to.be.revertedWith(
+        REASON + "root immutable once set",
       );
-      await expect(distributor.setEpoch(1, ethers.keccak256("0x01"), openAt, closeAt)).to.be.revertedWith(
-        REASON + "epoch already configured",
+      await expect(distributor.setEpoch(1, rootA, T, T + DAY, alloc + 1n)).to.be.revertedWith(
+        REASON + "allocation immutable once set",
       );
-      expect(await distributor.rootOf(1)).to.equal(ethers.keccak256("0x01"));
-      expect(await distributor.openEpochCount()).to.equal(1n);
+      expect(await distributor.rootOf(1)).to.equal(rootA);
+      expect((await distributor.epochInfo(1)).totalAllocated).to.equal(alloc);
     });
 
     it("cannot reopen a window it just closed", async function () {
-      const openAt = await chainNow();
-      const closeAt = openAt + 30 * DAY;
       const root = ethers.keccak256("0x03");
-      await distributor.setEpoch(1, root, openAt, closeAt);
+      await distributor.setEpoch(1, root, T, T + 30 * DAY, alloc);
       await distributor.closeEpoch(1);
-      expect((await distributor.epochInfo(1)).claimCloseAt).to.be.lte(BigInt(closeAt));
-      await expect(distributor.setEpoch(1, root, openAt, closeAt)).to.be.revertedWith(
-        REASON + "epoch already configured",
+      expect((await distributor.epochInfo(1)).claimCloseAt).to.be.lte(BigInt(T + 30 * DAY));
+
+      // Same root, same allocation, a fresh window: still refused, because the epoch is closed.
+      await expect(distributor.setEpoch(1, root, T + 2 * DAY, T + 3 * DAY, alloc)).to.be.revertedWith(
+        REASON + "epoch already closed",
       );
     });
   });
 
   describe("recoverUnclaimed", function () {
     it("refuses while an earlier epoch is still open, even after the latest is closed", async function () {
-      const openAt = await chainNow();
-      await distributor.setEpoch(1, ethers.keccak256("0x04"), openAt, openAt + 30 * DAY);
-      await distributor.setEpoch(2, ethers.keccak256("0x05"), openAt, openAt + DAY);
-      expect(await distributor.openEpochCount()).to.equal(2n);
+      await distributor.setEpoch(1, ethers.keccak256("0x04"), T, T + 30 * DAY, alloc);
+      await distributor.setEpoch(2, ethers.keccak256("0x05"), T, T + DAY, alloc);
 
       await distributor.pause();
       await distributor.closeEpoch(2);
-      expect(await distributor.openEpochCount()).to.equal(1n);
+      await advance(2 * DAY);
 
-      await ethers.provider.send("evm_increaseTime", [2 * DAY]);
-      await ethers.provider.send("evm_mine", []);
-
+      // Epoch 2 is closed and its window is long gone; epoch 1 is still open until T + 30 days.
       await expect(distributor.recoverUnclaimed(await bob.getAddress(), 1n)).to.be.revertedWith(
         REASON + "claim window still open",
       );
 
-      await distributor.closeEpoch(1);
-      expect(await distributor.openEpochCount()).to.equal(0n);
+      await advance(28 * DAY);
       await distributor.recoverUnclaimed(await bob.getAddress(), 1n);
       expect(await token.balanceOf(await bob.getAddress())).to.equal(1n);
     });
 
-    it("counts a closed epoch once, so a repeated close cannot underflow the counter", async function () {
-      const openAt = await chainNow();
-      await distributor.setEpoch(1, ethers.keccak256("0x06"), openAt, openAt + DAY);
-      await distributor.closeEpoch(1);
-      await distributor.closeEpoch(1);
-      expect(await distributor.openEpochCount()).to.equal(0n);
+    it("needs time, not closeEpoch calls, before it will release anything", async function () {
+      await distributor.setEpoch(1, ethers.keccak256("0x06"), T, T + DAY, alloc);
       await distributor.pause();
+      await expect(distributor.recoverUnclaimed(await bob.getAddress(), 1n)).to.be.revertedWith(
+        REASON + "claim window still open",
+      );
+
+      // Closing early does not lower the barrier either: recovery waits for the nominal close.
+      await distributor.closeEpoch(1);
+      await expect(distributor.recoverUnclaimed(await bob.getAddress(), 1n)).to.be.revertedWith(
+        REASON + "claim window still open",
+      );
+
+      await advance(DAY + 60);
       await distributor.recoverUnclaimed(await bob.getAddress(), 1n);
       expect(await token.balanceOf(await bob.getAddress())).to.equal(1n);
+    });
+
+    it("refuses before any epoch was ever configured", async function () {
+      await distributor.pause();
+      await expect(distributor.recoverUnclaimed(await bob.getAddress(), 1n)).to.be.revertedWith(
+        REASON + "no epoch to recover from",
+      );
     });
   });
 });
