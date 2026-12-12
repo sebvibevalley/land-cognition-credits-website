@@ -9,11 +9,15 @@
     "test": "hardhat test",
     "merkle": "node scripts/generate-merkle.mjs",
     "deploy:sepolia": "node scripts/deploy.mjs --network sepolia",
+    "deploy:base-sepolia": "node scripts/deploy.mjs --network baseSepolia",
     "deploy:base": "node scripts/deploy.mjs --network base"
   },
   "devDependencies": {
-    "@nomicfoundation/hardhat-toolbox": "^2.0.0",
+    "@nomicfoundation/hardhat-chai-matchers": "^2.0.8",
+    "@nomicfoundation/hardhat-ethers": "^3.0.8",
+    "chai": "^4.5.0",
     "dotenv": "^16.4.5",
-    "hardhat": "^2.22.10"
+    "ethers": "^6.13.4",
+    "hardhat": "^2.22.17"
   }
 }
