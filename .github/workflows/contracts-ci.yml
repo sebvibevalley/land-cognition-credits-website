@@ -36,7 +36,16 @@ jobs:
           npm ls hardhat ethers chai @nomicfoundation/hardhat-ethers @nomicfoundation/hardhat-chai-matchers || true
 
       - name: Compile
-        run: npm run compile
+        run: |
+          set +e
+          npm run compile > /tmp/compile.log 2>&1
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            msg=$(grep -v '^[[:space:]]*$' /tmp/compile.log | tail -n 30 | tr '\n' '~' | cut -c1-900)
+            echo "::error::compile exit $code :: $msg"
+            exit "$code"
+          fi
+          echo 'compile ok'
 
       - name: Test
         run: npm test
