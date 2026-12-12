@@ -45,7 +45,15 @@ function proofFor(levels, index) {
   return proof;
 }
 
-const now = () => Math.floor(Date.now() / 1000);
+// Fixture clocks must come from the chain, not from Date.now(). hardhat's evm_increaseTime is
+// cumulative for the whole file, so a test that jumps days forward leaves every later test in a
+// chain that is days ahead of wall clock, and a window built from Date.now() then looks already
+// closed. T is the chain timestamp captured at the start of each test; every window below is
+// built relative to it.
+async function chainNow() {
+  const block = await ethers.provider.getBlock("latest");
+  return Number(block.timestamp);
+}
 
 async function advance(seconds) {
   await ethers.provider.send("evm_increaseTime", [seconds]);
@@ -57,9 +65,13 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
   let token, distributor;
   let root, levels;
   let amounts, allocTotal;
+  let T;
+
+  const now = () => T;
 
   beforeEach(async function () {
     [owner, alice, bob] = await ethers.getSigners();
+    T = await chainNow();
 
     const Mock = await ethers.getContractFactory("MockERC20");
     token = await Mock.deploy();
