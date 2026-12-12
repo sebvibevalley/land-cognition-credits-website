@@ -3,6 +3,11 @@ const { ethers } = require("hardhat");
 
 const DAY = 24 * 60 * 60;
 
+// hardhat-chai-matchers v2 matches a revert reason exactly, not by substring, so every
+// expectation below has to spell out the contract's own prefix. Writing it once keeps the
+// expectations readable and makes the coupling obvious.
+const REASON = "CognitionCreditDistributor: ";
+
 function leafHash(index, account, amount) {
   return ethers.keccak256(
     ethers.solidityPacked(["uint256", "address", "uint256"], [BigInt(index), account, BigInt(amount)]),
@@ -78,33 +83,33 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
   describe("constructor", function () {
     it("rejects a zero token or zero admin", async function () {
       const Factory = await ethers.getContractFactory("CognitionCreditDistributor");
-      await expect(Factory.deploy(ethers.ZeroAddress, await owner.getAddress())).to.be.revertedWith("zero token");
-      await expect(Factory.deploy(await token.getAddress(), ethers.ZeroAddress)).to.be.revertedWith("zero admin");
+      await expect(Factory.deploy(ethers.ZeroAddress, await owner.getAddress())).to.be.revertedWith(REASON + "zero token");
+      await expect(Factory.deploy(await token.getAddress(), ethers.ZeroAddress)).to.be.revertedWith(REASON + "zero admin");
     });
   });
 
   describe("setEpoch", function () {
     it("rejects callers that are not the admin", async function () {
-      await expect(distributor.connect(alice).setEpoch(1, root, now(), now() + DAY)).to.be.revertedWith("not admin");
+      await expect(distributor.connect(alice).setEpoch(1, root, now(), now() + DAY)).to.be.revertedWith(REASON + "not admin");
     });
 
     it("rejects a zero root", async function () {
-      await expect(distributor.setEpoch(1, ethers.ZeroHash, now(), now() + DAY)).to.be.revertedWith("zero root");
+      await expect(distributor.setEpoch(1, ethers.ZeroHash, now(), now() + DAY)).to.be.revertedWith(REASON + "zero root");
     });
 
     it("rejects a non-increasing window", async function () {
-      await expect(distributor.setEpoch(1, root, now() + DAY, now() + DAY)).to.be.revertedWith("invalid window");
+      await expect(distributor.setEpoch(1, root, now() + DAY, now() + DAY)).to.be.revertedWith(REASON + "invalid window");
     });
 
     it("rejects a window that already closed", async function () {
       await expect(distributor.setEpoch(1, root, now() - 2 * DAY, now() - DAY)).to.be.revertedWith(
-        "window already closed",
+        REASON + "window already closed",
       );
     });
 
     it("rejects a window longer than MAX_CLAIM_WINDOW", async function () {
       const start = now();
-      await expect(distributor.setEpoch(1, root, start, start + 3651 * DAY)).to.be.revertedWith("window too long");
+      await expect(distributor.setEpoch(1, root, start, start + 3651 * DAY)).to.be.revertedWith(REASON + "window too long");
     });
 
     it("stores the root, the window and advances lastEpochId", async function () {
@@ -137,7 +142,7 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
       await distributor.setEpoch(1, root, openAt, openAt + DAY);
       await distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0));
       await expect(distributor.setEpoch(1, ethers.keccak256("0x1234"), openAt, openAt + DAY)).to.be.revertedWith(
-        "root frozen after claims",
+        REASON + "root frozen after claims",
       );
     });
   });
@@ -165,29 +170,29 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
     it("rejects a second claim from the same address", async function () {
       await distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0));
       await expect(distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0))).to.be.revertedWith(
-        "already claimed",
+        REASON + "already claimed",
       );
     });
 
     it("rejects an invalid proof", async function () {
-      await expect(distributor.connect(alice).claim(1, 0, amounts[0], [ethers.keccak256("0xdeadbeef")])).to.be.revertedWith(
-        "invalid proof",
-      );
+      await expect(
+        distributor.connect(alice).claim(1, 0, amounts[0], [ethers.keccak256("0xdeadbeef")]),
+      ).to.be.revertedWith(REASON + "invalid proof");
     });
 
     it("rejects an amount that does not match the frozen leaf", async function () {
       await expect(distributor.connect(alice).claim(1, 0, amounts[0] + 1n, proofFor(levels, 0))).to.be.revertedWith(
-        "invalid proof",
+        REASON + "invalid proof",
       );
     });
 
     it("rejects a zero amount", async function () {
-      await expect(distributor.connect(alice).claim(1, 0, 0n, proofFor(levels, 0))).to.be.revertedWith("zero amount");
+      await expect(distributor.connect(alice).claim(1, 0, 0n, proofFor(levels, 0))).to.be.revertedWith(REASON + "zero amount");
     });
 
     it("rejects a claim for an epoch that was never configured", async function () {
       await expect(distributor.connect(alice).claim(9, 0, amounts[0], proofFor(levels, 0))).to.be.revertedWith(
-        "epoch not configured",
+        REASON + "epoch not configured",
       );
     });
 
@@ -195,7 +200,7 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
       const openAt = now() + 3600;
       await distributor.setEpoch(2, root, openAt, openAt + DAY);
       await expect(distributor.connect(alice).claim(2, 0, amounts[0], proofFor(levels, 0))).to.be.revertedWith(
-        "claim not open",
+        REASON + "claim not open",
       );
     });
 
@@ -204,13 +209,15 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
       await ethers.provider.send("evm_increaseTime", [3600]);
       await ethers.provider.send("evm_mine", []);
       await expect(distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0))).to.be.revertedWith(
-        "claim window closed",
+        REASON + "claim window closed",
       );
     });
 
     it("rejects a claim while paused", async function () {
       await distributor.pause();
-      await expect(distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0))).to.be.revertedWith("paused");
+      await expect(distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0))).to.be.revertedWith(
+        REASON + "paused",
+      );
     });
   });
 
@@ -220,7 +227,9 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
       await distributor.setEpoch(1, root, openAt, openAt + DAY);
       expect(await distributor.verify(1, 0, await alice.getAddress(), amounts[0], proofFor(levels, 0))).to.equal(true);
       expect(await distributor.verify(1, 0, await bob.getAddress(), amounts[0], proofFor(levels, 0))).to.equal(false);
-      expect(await distributor.verify(1, 0, await alice.getAddress(), amounts[0] + 1n, proofFor(levels, 0))).to.equal(false);
+      expect(await distributor.verify(1, 0, await alice.getAddress(), amounts[0] + 1n, proofFor(levels, 0))).to.equal(
+        false,
+      );
       expect(await distributor.verify(2, 0, await alice.getAddress(), amounts[0], proofFor(levels, 0))).to.equal(false);
       await distributor.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0));
       expect(await distributor.verify(1, 0, await alice.getAddress(), amounts[0], proofFor(levels, 0))).to.equal(false);
@@ -238,7 +247,7 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
 
     it("rejects acceptAdmin from anybody but the nominee", async function () {
       await distributor.transferAdmin(await alice.getAddress());
-      await expect(distributor.connect(bob).acceptAdmin()).to.be.revertedWith("not pending admin");
+      await expect(distributor.connect(bob).acceptAdmin()).to.be.revertedWith(REASON + "not pending admin");
     });
 
     it("pauses and unpauses", async function () {
@@ -259,10 +268,12 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
     it("only recovers unclaimed funds while paused and after the last window closed", async function () {
       const openAt = now();
       await distributor.setEpoch(1, root, openAt, openAt + DAY);
-      await expect(distributor.recoverUnclaimed(await bob.getAddress(), amounts[0])).to.be.revertedWith("not paused");
+      await expect(distributor.recoverUnclaimed(await bob.getAddress(), amounts[0])).to.be.revertedWith(
+        REASON + "not paused",
+      );
       await distributor.pause();
       await expect(distributor.recoverUnclaimed(await bob.getAddress(), amounts[0])).to.be.revertedWith(
-        "claim window still open",
+        REASON + "claim window still open",
       );
       await distributor.closeEpoch(1);
       await ethers.provider.send("evm_increaseTime", [60]);
@@ -298,7 +309,7 @@ describe("CognitionCreditDistributor (unaudited reference implementation)", func
       const openAt = now();
       await d.setEpoch(1, root, openAt, openAt + DAY);
       await expect(d.connect(alice).claim(1, 0, amounts[0], proofFor(levels, 0))).to.be.revertedWith(
-        "token amount not credited",
+        REASON + "token amount not credited",
       );
     });
   });
