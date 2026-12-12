@@ -53,9 +53,10 @@ jobs:
           npm test > /tmp/test.log 2>&1
           code=$?
           if [ "$code" -ne 0 ]; then
-            fails=$(grep -E '^[[:space:]]*[0-9]+\) ' /tmp/test.log | head -n 6 | tr '\n' '~' | cut -c1-450)
-            detail=$(grep -v '^[[:space:]]*$' /tmp/test.log | tail -n 22 | tr '\n' '~' | cut -c1-450)
-            echo "::error::test exit $code :: failing: $fails :: tail: $detail"
+            fails=$(grep -E '^[[:space:]]*[0-9]+\) ' /tmp/test.log | head -n 6 | tr '\n' '~' | cut -c1-300)
+            echo "::error::test exit $code :: failing: $fails"
+            detail=$(grep -E -A6 '^[[:space:]]*[0-9]+\) ' /tmp/test.log | head -c 900 | tr '\n' '~')
+            echo "::error::test detail :: $detail"
             exit "$code"
           fi
           echo 'test ok'
