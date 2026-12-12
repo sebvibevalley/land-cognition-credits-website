@@ -48,4 +48,14 @@ jobs:
           echo 'compile ok'
 
       - name: Test
-        run: npm test
+        run: |
+          set +e
+          npm test > /tmp/test.log 2>&1
+          code=$?
+          if [ "$code" -ne 0 ]; then
+            fails=$(grep -E '^[[:space:]]*[0-9]+\) ' /tmp/test.log | head -n 6 | tr '\n' '~' | cut -c1-450)
+            detail=$(grep -v '^[[:space:]]*$' /tmp/test.log | tail -n 22 | tr '\n' '~' | cut -c1-450)
+            echo "::error::test exit $code :: failing: $fails :: tail: $detail"
+            exit "$code"
+          fi
+          echo 'test ok'
