@@ -1,43 +1,49 @@
 # Known issues — read with `README.md`
 
-This file lists defects I can see in the package but could not fix or verify, because I have no Solidity
-toolchain and no network access to run anything. Nothing in `contracts/` has been compiled, tested,
-audited or deployed.
+Last rewritten 2026-12-12. The earlier version of this file said nothing in `contracts/` had been
+compiled or tested. That is no longer true: `.github/workflows/contracts-ci.yml` installs, compiles and
+runs the suite on every push to this branch, and the suite is green. What is still true is that nothing
+here has been independently audited and nothing has been deployed to any chain.
 
-## Blocking before `npm test`
+## Closed, and covered by tests
 
-1. **Two hex literals in the test file are JS numbers, not bytes strings.**
-   `test/CognitionCreditDistributor.test.js` passes `0x1234` (in the "freezes the root once the epoch has
-   claims" case) and `0xdeadbeef` (in the "rejects an invalid proof" case) to `ethers.keccak256()`. As
-   written those are numeric literals (4660 and 3735928559), which `keccak256` will not accept. Quote them
-   as `"0x1234"` and `"0xdeadbeef"` before running the suite. Expect exactly those two cases to fail
-   otherwise.
+1. **`closeEpoch` was reopenable.** `setEpoch` accepted the same root again with a later window, so a
+   closed epoch could be reopened. An epoch is now configurable once: the root and the declared
+   allocation are immutable, the window can only be shortened by `closeEpoch`, and a window that has
+   ended — by time or by `closeEpoch` — cannot be reconfigured. The comparison is strict (`<`), because
+   `closeEpoch` writes `claimCloseAt = block.timestamp`, so a same-block close then re-set would
+   otherwise slip through.
+2. **`recoverUnclaimed` could drain a still-open earlier epoch.** It only checked the highest epoch id,
+   so a short later epoch could be closed and used to empty credits owed to a longer, still-open epoch.
+   Recovery now requires `block.timestamp > maxClaimCloseAt`, the latest close time ever configured,
+   which is monotonic and never lowered by an early close. Consequence: recovery needs no `closeEpoch`
+   calls, and it waits for the nominal end of the longest window ever declared, not for an admin action.
+3. **No allocation accounting.** `Epoch` now carries `totalAllocated`, set once at `setEpoch`, capped
+   by the contract's own token balance, surfaced by `epochInfo` and the `MerkleRootUpdated` event, and
+   enforced on every `claim` (`totalClaimed + amount <= totalAllocated`). `verify()` mirrors it.
+4. **The constructor accepted any address as the credit token.** It now requires code at that address.
+5. **`scripts/deploy.mjs` had no Base Sepolia.** `package.json` exposed `deploy:base-sepolia` and
+   `hardhat.config.js` defined chain 84532, but the script's own network map did not, so the runbook
+   step exited with a usage error. Fixed.
 
-2. **`scripts/deploy.mjs` imports `ethers`, which this package does not install.**
-   `contracts/package.json` lists only `hardhat`, `@nomicfoundation/hardhat-toolbox` and `dotenv`. The
-   parent repo's dependencies are `viem` and `wagmi` — there is **no** `ethers` anywhere in the tree, so the
-   import resolves to nothing. Either `npm i --save-dev ethers` inside `contracts/`, or port the script to
-   `viem`. `scripts/generate-merkle.mjs` is fine: it imports `viem` and Node resolves it from the parent
-   install because `contracts/` sits inside the repo.
+## Not verified — the honest gaps
 
-3. **`hardhat.config.js` sets `paths.sources` to the package root.**
-   This lets `CognitionCreditDistributor.sol` live at the top of `contracts/` instead of `contracts/contracts/`,
-   but it also means everything else at the root is treated as a source directory. If compile picks up
-   unexpected files, move the contract into `contracts/src/` and point `paths.sources` there.
-
-## Unverified, not known-broken
-
-- The leaf encoding (`keccak256(abi.encodePacked(index, account, amount))`) and the sorted-pair proof rule
-  are implemented twice, once in Solidity and once in JS. They have never been run against each other. A
-  mismatch between them is the highest-impact bug class in this package and is exactly what the unit tests
-  exist to catch.
-- The `_safeTransfer` balance-delta assertion assumes a plain ERC20. Fee-on-transfer and rebasing tokens
-  are rejected by design, which is only correct if the real credit token is plain.
-- `MAX_CLAIM_WINDOW` and `MAX_PROOF_DEPTH` are safety bounds, not tested limits.
-- Gas cost per `claim()` is unmeasured.
+- **No independent audit.** The merkle logic was reviewed and property-tested off-chain (200,929
+  adversarial cases, artifact A76B483E) and the on-chain/off-chain implementations now run against each
+  other in `claim` and `verify`. That is not the same as a Solidity audit.
+- **Gas is unmeasured.** No `claim()`, `setEpoch` or `recoverUnclaimed` cost has been measured on Base.
+- **Solvency depends on the treasury.** The contract never mints. `setEpoch` refuses to declare more than
+  the contract currently holds, but credits spent or moved after that are not tracked.
+- **`MAX_CLAIM_WINDOW` and `MAX_PROOF_DEPTH` are bounds, not measured limits.**
+- **Only plain ERC20s are supported.** The payout path asserts the recipient's balance grew by exactly
+  `amount`, so fee-on-transfer and rebasing tokens are rejected by design. Whether the real credit token
+  is plain is a question for whoever deploys it.
+- **No deployment exists.** No address, no epoch, no allocation snapshot has been published.
+- **Admin trust is total at epoch open.** Whoever holds `admin` decides the root. That is a design
+  property, not a bug, and it is why the docs insist on a multisig or timelock.
 
 ## Unchanged and intentional
 
-- `/api/claim` on the site still returns `503 not_live`. Nothing here lifts that. The claim endpoint changes
-  only after an audited deployment exists and its address + ABI are deliberately configured.
+- `/api/claim` on the site still returns `503 not_live`. Nothing in this branch lifts that, and nothing
+  in it has been run against a chain.
 - No file outside `contracts/` is touched by this branch.
