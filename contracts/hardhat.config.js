@@ -1,6 +1,8 @@
 // Hardhat configuration for the contracts/ package only.
 // This file does not affect the parent Next.js application build.
 require("dotenv").config();
+require("@nomicfoundation/hardhat-ethers");
+require("@nomicfoundation/hardhat-chai-matchers");
 
 const networks = {
   hardhat: {
@@ -15,6 +17,14 @@ if (process.env.SEPOLIA_RPC_URL) {
     accounts: process.env.DEPLOYER_PRIVATE_KEY ? [process.env.DEPLOYER_PRIVATE_KEY] : [],
   };
 }
+
+// Base Sepolia testnet (84532). The public endpoint is only a fallback so the network
+// is always defined; a real deployment wants BASE_SEPOLIA_RPC_URL and DEPLOYER_PRIVATE_KEY.
+networks.baseSepolia = {
+  url: process.env.BASE_SEPOLIA_RPC_URL || "https://sepolia.base.org",
+  chainId: 84532,
+  accounts: process.env.DEPLOYER_PRIVATE_KEY ? [process.env.DEPLOYER_PRIVATE_KEY] : [],
+};
 
 if (process.env.BASE_RPC_URL) {
   networks.base = {
