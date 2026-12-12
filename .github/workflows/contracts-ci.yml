@@ -1,0 +1,42 @@
+name: contracts build proof
+
+on:
+  push:
+    branches:
+      - contracts/cognition-credit-distributor
+    paths:
+      - 'contracts/**'
+      - '.github/workflows/contracts-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-test:
+    name: Compile and test CognitionCreditDistributor
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Use Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Report resolved versions
+        run: |
+          npm ls hardhat ethers chai @nomicfoundation/hardhat-ethers @nomicfoundation/hardhat-chai-matchers || true
+
+      - name: Compile
+        run: npm run compile
+
+      - name: Test
+        run: npm test
