@@ -3,19 +3,20 @@
  * deploy.mjs - deploy CognitionCreditDistributor to Base Sepolia or Base mainnet.
  *
  * Usage:
- *   node scripts/deploy.mjs --network sepolia [--dry-run]
- *   node scripts/deploy.mjs --network base    [--dry-run]
+ *   node scripts/deploy.mjs --network sepolia      [--dry-run]
+ *   node scripts/deploy.mjs --network baseSepolia  [--dry-run]
+ *   node scripts/deploy.mjs --network base         [--dry-run]
  *
  * Required environment variables:
  *   CREDIT_TOKEN_ADDRESS   ERC20 credit token that will be paid out
  *   ADMIN_ADDRESS          admin of the contract (use a multisig / timelock, not an EOA)
  *   DEPLOYER_PRIVATE_KEY   key used only to broadcast the deployment transaction
- *   SEPOLIA_RPC_URL / BASE_RPC_URL
+ *   SEPOLIA_RPC_URL / BASE_SEPOLIA_RPC_URL / BASE_RPC_URL
  *
  * Run `npm run compile` first: this script reads the compiled artifact from ./artifacts.
- * `ethers` is resolved from the parent repo's install if it is not installed here.
  *
- * STATUS: not compiled, not tested, not audited and not deployed by its author.
+ * STATUS: compiled and unit-tested in CI (.github/workflows/contracts-ci.yml). UNAUDITED
+ * and never deployed by its author. Nothing here lifts the site's `/api/claim: 503 not_live`.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -25,16 +26,19 @@ import { ethers } from "ethers";
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ARTIFACTS_DIR = resolve(PACKAGE_ROOT, "artifacts");
 
+// baseSepolia was missing here while package.json already exposed `npm run deploy:base-sepolia`,
+// so the runbook's testnet step failed with "--network must be one of: sepolia, base".
 const NETWORKS = {
   sepolia: { chainId: 11155111, rpcEnv: "SEPOLIA_RPC_URL" },
+  baseSepolia: { chainId: 84532, rpcEnv: "BASE_SEPOLIA_RPC_URL" },
   base: { chainId: 8453, rpcEnv: "BASE_RPC_URL" },
 };
 
 function usage() {
   return [
-    "Usage: node scripts/deploy.mjs --network <sepolia|base> [--dry-run]",
+    "Usage: node scripts/deploy.mjs --network <sepolia|baseSepolia|base> [--dry-run]",
     "",
-    "Env: CREDIT_TOKEN_ADDRESS, ADMIN_ADDRESS, DEPLOYER_PRIVATE_KEY, SEPOLIA_RPC_URL | BASE_RPC_URL",
+    "Env: CREDIT_TOKEN_ADDRESS, ADMIN_ADDRESS, DEPLOYER_PRIVATE_KEY, SEPOLIA_RPC_URL | BASE_SEPOLIA_RPC_URL | BASE_RPC_URL",
     "",
   ].join("\n");
 }
@@ -155,7 +159,8 @@ async function main() {
       `[ok] record      : ${outFile}`,
       "",
       "NEXT: confirm the admin is a multisig/timelock, fund the distributor with the epoch",
-      "allocation, then call setEpoch(epochId, root, openAt, closeAt) from that admin.",
+      "allocation so its balance covers the declared total, then call",
+      "setEpoch(epochId, root, openAt, closeAt, allocatedTotal) from that admin.",
       "",
     ].join("\n"),
   );
