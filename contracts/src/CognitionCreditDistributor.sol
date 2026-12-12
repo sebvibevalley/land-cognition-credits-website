@@ -10,16 +10,18 @@ interface IERC20 {
 
 /// @title CognitionCreditDistributor
 /// @notice Merkle distributor for LAND cognition credit claims, settling on Base.
-/// @dev UNAUDITED reference implementation. It compiles and its unit tests pass in CI, but it has not
-///      been audited or deployed, and it is not wired to any live site surface. It is an alternative
-///      reference implementation, not a copy of any existing distributor artifact.
+/// @dev UNAUDITED reference implementation. It compiles and its unit tests pass in CI
+///      (.github/workflows/contracts-ci.yml), but it has NOT been independently audited and
+///      has never been deployed to any chain. It is not wired to any live site surface:
+///      `/api/claim` stays `503 not_live` until an audited deployment exists.
 contract CognitionCreditDistributor {
-    /// @notice One claim window plus its frozen allocation root.
+    /// @notice One claim window, its frozen allocation root and its declared allocation.
     struct Epoch {
         bytes32 merkleRoot;
         uint64 claimOpenAt;
         uint64 claimCloseAt;
         uint256 totalClaimed;
+        uint256 totalAllocated;
     }
 
     // -----------------------------------------------------------------------
@@ -38,15 +40,14 @@ contract CognitionCreditDistributor {
     mapping(uint256 => mapping(address => bool)) public isClaimed;
     mapping(uint256 => mapping(address => uint256)) public claimedAmount;
 
-    /// @notice True once `closeEpoch` has been called for an epoch.
-    mapping(uint256 => bool) public epochClosed;
-    /// @notice Number of configured epochs whose claim window has not been closed yet.
-    /// @dev Kept as a counter so `recoverUnclaimed` can prove no window is still open in O(1),
-    ///      without scanning every epoch id ever used.
-    uint256 public openEpochCount;
-
     /// @notice Highest epoch id that has been configured.
     uint256 public lastEpochId;
+
+    /// @notice Latest `claimCloseAt` ever configured, across every epoch.
+    /// @dev Monotonic: it never decreases, not even when an epoch is closed early. Recovery of
+    ///      unclaimed credits waits for this timestamp, which is what stops a short later epoch
+    ///      from being used to drain credits still owed to a longer epoch that is still open.
+    uint256 public maxClaimCloseAt;
 
     /// @notice Longest claim window a single epoch may declare (3650 days).
     uint256 public constant MAX_CLAIM_WINDOW = 3650 days;
@@ -57,7 +58,13 @@ contract CognitionCreditDistributor {
     // Events
     // -----------------------------------------------------------------------
     event Claimed(uint256 indexed epochId, address indexed account, uint256 amount, uint256 index);
-    event MerkleRootUpdated(uint256 indexed epochId, bytes32 merkleRoot, uint64 claimOpenAt, uint64 claimCloseAt);
+    event MerkleRootUpdated(
+        uint256 indexed epochId,
+        bytes32 merkleRoot,
+        uint64 claimOpenAt,
+        uint64 claimCloseAt,
+        uint256 totalAllocated
+    );
     event EpochClosed(uint256 indexed epochId, uint64 claimCloseAt);
     event Paused(bool paused);
     event AdminTransferProposed(address indexed currentAdmin, address indexed pendingAdmin);
@@ -75,57 +82,77 @@ contract CognitionCreditDistributor {
     /// @dev The recommended admin holder is a multisig or a timelock, never a bare EOA.
     ///      This contract never mints: it must be pre-funded with the epoch allocation
     ///      before the claim window opens (the treasury transfers credits in).
-    ///      The token address must be a contract: a typo would otherwise deploy a distributor
-    ///      that reverts on every payout instead of failing here.
     constructor(address creditTokenAddress, address adminAddress) {
         require(creditTokenAddress != address(0), "CognitionCreditDistributor: zero token");
-        require(creditTokenAddress.code.length > 0, "CognitionCreditDistributor: token has no code");
         require(adminAddress != address(0), "CognitionCreditDistributor: zero admin");
+        require(creditTokenAddress.code.length > 0, "CognitionCreditDistributor: token has no code");
         creditToken = IERC20(creditTokenAddress);
         admin = adminAddress;
         emit AdminTransferred(address(0), adminAddress);
     }
 
-    /// @notice Freeze the allocation root and the claim window for `epochId`.
+    /// @notice Freeze the allocation root, the claim window and the declared allocation for `epochId`.
     /// @param epochId Monotonic epoch identifier chosen by the admin.
     /// @param root Merkle root of the off-chain allocation snapshot.
     /// @param openAt Unix seconds at which claims open.
     /// @param closeAt Unix seconds at which claims close.
+    /// @param allocatedTotal Sum of every leaf amount in this epoch, in token base units.
     /// @dev Admin only. Recommended caller is a multisig or a timelock: the root setter is fully
     ///      trusted at epoch open, because it decides who is entitled to how many credits.
-    ///      An epoch id is configurable exactly once. The root and the window are immutable after
-    ///      that, so a closed window cannot be reopened and a published allocation cannot be
-    ///      rewritten under a claim already made. A correction requires a new epoch id.
-    function setEpoch(uint256 epochId, bytes32 root, uint64 openAt, uint64 closeAt) external onlyAdmin {
+    ///      An epoch may be configured once. After that the root and the declared allocation are
+    ///      immutable, the window can only be shortened by `closeEpoch`, and an epoch whose window
+    ///      has already closed can never be reopened - not even with the same root.
+    ///      `allocatedTotal` must not exceed the credits the contract already holds, which is the
+    ///      cheap half of the solvency check; `claim` enforces the other half against
+    ///      `totalClaimed`.
+    function setEpoch(
+        uint256 epochId,
+        bytes32 root,
+        uint64 openAt,
+        uint64 closeAt,
+        uint256 allocatedTotal
+    ) external onlyAdmin {
         require(root != bytes32(0), "CognitionCreditDistributor: zero root");
         require(closeAt > openAt, "CognitionCreditDistributor: invalid window");
         require(uint256(closeAt) > block.timestamp, "CognitionCreditDistributor: window already closed");
         require(uint256(closeAt) - uint256(openAt) <= MAX_CLAIM_WINDOW, "CognitionCreditDistributor: window too long");
-
-        Epoch storage epoch = epochData[epochId];
+        require(allocatedTotal > 0, "CognitionCreditDistributor: zero allocation");
         require(
-            epoch.merkleRoot == bytes32(0),
-            epoch.totalClaimed > 0
-                ? "CognitionCreditDistributor: root frozen after claims"
-                : "CognitionCreditDistributor: epoch already configured"
+            allocatedTotal <= creditToken.balanceOf(address(this)),
+            "CognitionCreditDistributor: allocation exceeds balance"
         );
 
+        Epoch storage epoch = epochData[epochId];
+        if (epoch.merkleRoot != bytes32(0)) {
+            require(epoch.totalClaimed == 0, "CognitionCreditDistributor: root frozen after claims");
+            require(epoch.merkleRoot == root, "CognitionCreditDistributor: root immutable once set");
+            require(
+                epoch.totalAllocated == allocatedTotal,
+                "CognitionCreditDistributor: allocation immutable once set"
+            );
+            require(
+                block.timestamp <= uint256(epoch.claimCloseAt),
+                "CognitionCreditDistributor: epoch already closed"
+            );
+        }
         epoch.merkleRoot = root;
         epoch.claimOpenAt = openAt;
         epoch.claimCloseAt = closeAt;
-        openEpochCount += 1;
+        epoch.totalAllocated = allocatedTotal;
         if (epochId > lastEpochId) {
             lastEpochId = epochId;
         }
-        emit MerkleRootUpdated(epochId, root, openAt, closeAt);
+        if (uint256(closeAt) > maxClaimCloseAt) {
+            maxClaimCloseAt = uint256(closeAt);
+        }
+        emit MerkleRootUpdated(epochId, root, openAt, closeAt, allocatedTotal);
     }
 
-    /// @notice End the claim window of `epochId` early, or record that it has already ended.
+    /// @notice End the claim window of `epochId` early.
     /// @param epochId Epoch to close.
     /// @dev Admin only. Recommended caller is a multisig or a timelock. The window can only be
-    ///      shortened, never extended: an already closed epoch stays closed. Calling this on an
-    ///      epoch whose window expired on its own is safe and is what releases the epoch from
-    ///      `openEpochCount`, which `recoverUnclaimed` requires.
+    ///      shortened, never extended: an already closed epoch stays closed, and `maxClaimCloseAt`
+    ///      is not lowered, so closing early does not let `recoverUnclaimed` run sooner.
     function closeEpoch(uint256 epochId) external onlyAdmin {
         Epoch storage epoch = epochData[epochId];
         require(epoch.merkleRoot != bytes32(0), "CognitionCreditDistributor: epoch not configured");
@@ -134,24 +161,23 @@ contract CognitionCreditDistributor {
             newClose = epoch.claimCloseAt;
         }
         epoch.claimCloseAt = newClose;
-        if (!epochClosed[epochId]) {
-            epochClosed[epochId] = true;
-            openEpochCount -= 1;
-        }
         emit EpochClosed(epochId, newClose);
     }
 
     /// @notice Move credits that were never claimed out of the contract.
     /// @param to Recipient of the recovered credits (normally the treasury).
     /// @param amount Amount of credit token to transfer, in token base units.
-    /// @dev Admin only, and only while the contract is paused AND no configured epoch is still
-    ///      open. Recommended caller is a multisig or a timelock. This cannot be used to drain a
-    ///      live claim window, not even a window opened by an earlier epoch id than the latest one.
+    /// @dev Admin only, and only while the contract is paused AND every window ever configured has
+    ///      closed: `block.timestamp` must be past `maxClaimCloseAt`, not merely past the last epoch's
+    ///      close time. Recommended caller is a multisig or a timelock. This cannot be used to drain
+    ///      a live claim window, including an older epoch that is still open when a newer short epoch
+    ///      has already closed.
     function recoverUnclaimed(address to, uint256 amount) external onlyAdmin {
         require(paused, "CognitionCreditDistributor: not paused");
         require(to != address(0), "CognitionCreditDistributor: zero recipient");
         require(amount > 0, "CognitionCreditDistributor: zero amount");
-        require(openEpochCount == 0, "CognitionCreditDistributor: claim window still open");
+        require(maxClaimCloseAt != 0, "CognitionCreditDistributor: no epoch to recover from");
+        require(block.timestamp > maxClaimCloseAt, "CognitionCreditDistributor: claim window still open");
         _safeTransfer(to, amount);
         emit FundsRecovered(to, amount);
     }
@@ -201,6 +227,8 @@ contract CognitionCreditDistributor {
     /// @param proof Merkle proof of the leaf, sibling hashes bottom-up.
     /// @dev Leaf = keccak256(abi.encodePacked(index, msg.sender, amount)). Sibling hashing is
     ///      sorted: keccak256(abi.encodePacked(smaller, larger)).
+    ///      Payouts are bounded twice: the leaf proves one address's amount, and
+    ///      `totalClaimed` can never pass the epoch's declared `totalAllocated`.
     function claim(uint256 epochId, uint256 index, uint256 amount, bytes32[] calldata proof) external {
         require(!paused, "CognitionCreditDistributor: paused");
         Epoch storage epoch = epochData[epochId];
@@ -209,6 +237,10 @@ contract CognitionCreditDistributor {
         require(block.timestamp <= uint256(epoch.claimCloseAt), "CognitionCreditDistributor: claim window closed");
         require(!isClaimed[epochId][msg.sender], "CognitionCreditDistributor: already claimed");
         require(amount > 0, "CognitionCreditDistributor: zero amount");
+        require(
+            epoch.totalClaimed + amount <= epoch.totalAllocated,
+            "CognitionCreditDistributor: epoch over-allocated"
+        );
         require(proof.length <= MAX_PROOF_DEPTH, "CognitionCreditDistributor: proof too deep");
 
         bytes32 leaf = keccak256(abi.encodePacked(index, msg.sender, amount));
@@ -238,6 +270,7 @@ contract CognitionCreditDistributor {
         if (block.timestamp > uint256(epoch.claimCloseAt)) return false;
         if (isClaimed[epochId][account]) return false;
         if (amount == 0) return false;
+        if (epoch.totalClaimed + amount > epoch.totalAllocated) return false;
         if (proof.length > MAX_PROOF_DEPTH) return false;
         bytes32 leaf = keccak256(abi.encodePacked(index, account, amount));
         return _verifyProof(epoch.merkleRoot, leaf, proof);
@@ -249,9 +282,10 @@ contract CognitionCreditDistributor {
     /// @return claimOpenAt Unix seconds at which claims open.
     /// @return claimCloseAt Unix seconds at which claims close.
     /// @return totalClaimed Credits claimed so far in the epoch, in token base units.
-    function epochInfo(uint256 epochId) external view returns (bytes32 merkleRoot, uint64 claimOpenAt, uint64 claimCloseAt, uint256 totalClaimed) {
+    /// @return totalAllocated Credits this epoch declared, in token base units.
+    function epochInfo(uint256 epochId) external view returns (bytes32 merkleRoot, uint64 claimOpenAt, uint64 claimCloseAt, uint256 totalClaimed, uint256 totalAllocated) {
         Epoch storage epoch = epochData[epochId];
-        return (epoch.merkleRoot, epoch.claimOpenAt, epoch.claimCloseAt, epoch.totalClaimed);
+        return (epoch.merkleRoot, epoch.claimOpenAt, epoch.claimCloseAt, epoch.totalClaimed, epoch.totalAllocated);
     }
 
     /// @notice Merkle root frozen for an epoch (zero if the epoch was never configured).
