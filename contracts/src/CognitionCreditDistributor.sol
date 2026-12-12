@@ -100,10 +100,11 @@ contract CognitionCreditDistributor {
     /// @dev Admin only. Recommended caller is a multisig or a timelock: the root setter is fully
     ///      trusted at epoch open, because it decides who is entitled to how many credits.
     ///      An epoch may be configured once. After that the root and the declared allocation are
-    ///      immutable, the window can only be shortened by `closeEpoch`, and an epoch whose window
-    ///      has already closed can never be reopened - not even with the same root.
-    ///      `allocatedTotal` must not exceed the credits the contract already holds, which is the
-    ///      cheap half of the solvency check; `claim` enforces the other half against
+    ///      immutable, the window can only be shortened by `closeEpoch`, and a window that has
+    ///      ended - whether by time or by `closeEpoch`, which sets `claimCloseAt` to the current
+    ///      block time - can never be reopened, not even with the same root, not even in the same
+    ///      block. `allocatedTotal` must not exceed the credits the contract already holds, which
+    ///      is the cheap half of the solvency check; `claim` enforces the other half against
     ///      `totalClaimed`.
     function setEpoch(
         uint256 epochId,
@@ -130,8 +131,10 @@ contract CognitionCreditDistributor {
                 epoch.totalAllocated == allocatedTotal,
                 "CognitionCreditDistributor: allocation immutable once set"
             );
+            // Strictly before: `claim` is still allowed at exactly claimCloseAt, so an epoch that
+            // has reached that second counts as closed and must not be reconfigurable.
             require(
-                block.timestamp <= uint256(epoch.claimCloseAt),
+                block.timestamp < uint256(epoch.claimCloseAt),
                 "CognitionCreditDistributor: epoch already closed"
             );
         }
