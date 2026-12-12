@@ -4,7 +4,14 @@ const { ethers } = require("hardhat");
 const DAY = 24 * 60 * 60;
 const REASON = "CognitionCreditDistributor: ";
 
-const now = () => Math.floor(Date.now() / 1000);
+// Fixture clocks must come from the chain, not from Date.now(). hardhat's evm_increaseTime
+// is cumulative for the whole test file, so a test that jumps two days forward leaves every
+// later test in a chain that is two days ahead of wall clock: a window built from Date.now()
+// then looks already closed and setEpoch reverts. Run 48949028416 failed exactly that way.
+async function chainNow() {
+  const block = await ethers.provider.getBlock("latest");
+  return block.timestamp;
+}
 
 // Guards added after compile+test went green on 69b4301. Each one covers a hole that the
 // original suite could not see, because the original suite only ever used one epoch and one
@@ -38,7 +45,7 @@ describe("CognitionCreditDistributor scaffold guards", function () {
 
   describe("setEpoch immutability", function () {
     it("configures an epoch exactly once, even before any claim", async function () {
-      const openAt = now();
+      const openAt = await chainNow();
       const closeAt = openAt + DAY;
       await distributor.setEpoch(1, ethers.keccak256("0x01"), openAt, closeAt);
       await expect(distributor.setEpoch(1, ethers.keccak256("0x02"), openAt, closeAt)).to.be.revertedWith(
@@ -52,7 +59,7 @@ describe("CognitionCreditDistributor scaffold guards", function () {
     });
 
     it("cannot reopen a window it just closed", async function () {
-      const openAt = now();
+      const openAt = await chainNow();
       const closeAt = openAt + 30 * DAY;
       const root = ethers.keccak256("0x03");
       await distributor.setEpoch(1, root, openAt, closeAt);
@@ -66,7 +73,7 @@ describe("CognitionCreditDistributor scaffold guards", function () {
 
   describe("recoverUnclaimed", function () {
     it("refuses while an earlier epoch is still open, even after the latest is closed", async function () {
-      const openAt = now();
+      const openAt = await chainNow();
       await distributor.setEpoch(1, ethers.keccak256("0x04"), openAt, openAt + 30 * DAY);
       await distributor.setEpoch(2, ethers.keccak256("0x05"), openAt, openAt + DAY);
       expect(await distributor.openEpochCount()).to.equal(2n);
@@ -89,7 +96,7 @@ describe("CognitionCreditDistributor scaffold guards", function () {
     });
 
     it("counts a closed epoch once, so a repeated close cannot underflow the counter", async function () {
-      const openAt = now();
+      const openAt = await chainNow();
       await distributor.setEpoch(1, ethers.keccak256("0x06"), openAt, openAt + DAY);
       await distributor.closeEpoch(1);
       await distributor.closeEpoch(1);
